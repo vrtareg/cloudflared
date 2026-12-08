@@ -1,21 +1,31 @@
 package connection
 
 import (
-	"github.com/cloudflare/cloudflared/edgediscovery"
+	"errors"
+	"fmt"
+
+	"github.com/quic-go/quic-go"
+
 	tunnelpogs "github.com/cloudflare/cloudflared/tunnelrpc/pogs"
 )
 
 const (
 	DuplicateConnectionError = "EDUPCONN"
+	// RateLimitExceededRegistrationCode is the code the edge sends in
+	// ConnectionError.cause when the tunnel reached its connection limit, like
+	// EDUPCONN. It is exported so the edge can emit the exact same value.
+	RateLimitExceededRegistrationCode = "RateLimitExceeded"
+	// RegionChangeQUICCode tells the connector that the account region changed.
+	RegionChangeQUICCode quic.ApplicationErrorCode = 10002
 )
 
-type DupConnRegisterTunnelError struct{}
+var ErrDuplicateConnection = errors.New("already connected to this server, trying another address")
 
-var errDuplicationConnection = DupConnRegisterTunnelError{}
+// ErrRateLimitExceeded indicates that the edge rejected registration because the tunnel is at its connection limit.
+var ErrRateLimitExceeded = errors.New(RateLimitExceededRegistrationCode + ": tunnel connection limit exceeded; stop another connector or reduce the number of connections before retrying")
 
-func (e DupConnRegisterTunnelError) Error() string {
-	return "already connected to this server, trying another address"
-}
+// ErrRegionChanged requests a restart of the entire HA connection group.
+var ErrRegionChanged = errors.New("account region changed")
 
 // Dial to edge server with quic failed
 type EdgeQuicDialError struct {
@@ -40,7 +50,14 @@ func (e ServerRegisterTunnelError) Error() string {
 	return e.Cause.Error()
 }
 
+func (e ServerRegisterTunnelError) Unwrap() error {
+	return e.Cause
+}
+
 func serverRegistrationErrorFromRPC(err error) ServerRegisterTunnelError {
+	if err.Error() == RateLimitExceededRegistrationCode {
+		return ServerRegisterTunnelError{Cause: ErrRateLimitExceeded, Permanent: true}
+	}
 	if retryable, ok := err.(*tunnelpogs.RetryableError); ok {
 		return ServerRegisterTunnelError{
 			Cause:     retryable.Unwrap(),
@@ -53,26 +70,44 @@ func serverRegistrationErrorFromRPC(err error) ServerRegisterTunnelError {
 	}
 }
 
-type muxerShutdownError struct{}
-
-func (e muxerShutdownError) Error() string {
-	return "muxer shutdown"
+type ControlStreamError struct {
+	Cause error
 }
 
-var errMuxerStopped = muxerShutdownError{}
+var _ error = &ControlStreamError{}
 
-func isHandshakeErrRecoverable(err error, connIndex uint8, observer *Observer) bool {
-	log := observer.log.With().
-		Uint8(LogFieldConnIndex, connIndex).
-		Err(err).
-		Logger()
+func (e *ControlStreamError) Error() string {
+	return fmt.Sprintf("control stream error: %s", e.Cause)
+}
 
-	switch err.(type) {
-	case edgediscovery.DialError:
-		log.Error().Msg("Connection unable to dial edge")
-	default:
-		log.Error().Msg("Connection failed")
-		return false
-	}
-	return true
+func (e *ControlStreamError) Unwrap() error {
+	return e.Cause
+}
+
+type StreamListenerError struct {
+	Cause error
+}
+
+var _ error = &StreamListenerError{}
+
+func (e *StreamListenerError) Error() string {
+	return fmt.Sprintf("accept stream listener error: %s", e.Cause)
+}
+
+func (e *StreamListenerError) Unwrap() error {
+	return e.Cause
+}
+
+type DatagramManagerError struct {
+	Cause error
+}
+
+var _ error = &DatagramManagerError{}
+
+func (e *DatagramManagerError) Error() string {
+	return fmt.Sprintf("datagram manager error: %s", e.Cause)
+}
+
+func (e *DatagramManagerError) Unwrap() error {
+	return e.Cause
 }

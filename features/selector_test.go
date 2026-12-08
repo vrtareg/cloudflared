@@ -22,15 +22,15 @@ func TestUnmarshalFeaturesRecord(t *testing.T) {
 		expectedPercentage uint32
 	}{
 		{
-			record:             []byte(`{"dv3_1":0}`),
+			record:             []byte(`{"dv3_2":0}`),
 			expectedPercentage: 0,
 		},
 		{
-			record:             []byte(`{"dv3_1":39}`),
+			record:             []byte(`{"dv3_2":39}`),
 			expectedPercentage: 39,
 		},
 		{
-			record:             []byte(`{"dv3_1":100}`),
+			record:             []byte(`{"dv3_2":100}`),
 			expectedPercentage: 100,
 		},
 		{
@@ -40,7 +40,7 @@ func TestUnmarshalFeaturesRecord(t *testing.T) {
 			record: []byte(`{"kyber":768}`), // Unmarshal to default struct if key is not present
 		},
 		{
-			record: []byte(`{"pq": 101,"dv3":100}`), // Expired keys don't unmarshal to anything
+			record: []byte(`{"pq": 101,"dv3":100,"dv3_1":100}`), // Expired keys don't unmarshal to anything
 		},
 	}
 
@@ -61,15 +61,14 @@ func TestFeaturePrecedenceEvaluationPostQuantum(t *testing.T) {
 		expectedVersion  PostQuantumMode
 	}{
 		{
-			name:             "default",
-			cli:              false,
-			expectedFeatures: defaultFeatures,
-			expectedVersion:  PostQuantumPrefer,
+			name:            "default",
+			cli:             false,
+			expectedVersion: PostQuantumPrefer,
 		},
 		{
 			name:             "user_specified",
 			cli:              true,
-			expectedFeatures: dedupAndRemoveFeatures(append(defaultFeatures, FeaturePostQuantum)),
+			expectedFeatures: []string{FeaturePostQuantum},
 			expectedVersion:  PostQuantumStrict,
 		},
 	}
@@ -96,25 +95,24 @@ func TestFeaturePrecedenceEvaluationDatagramVersion(t *testing.T) {
 		expectedVersion  DatagramVersion
 	}{
 		{
-			name:             "default",
-			cli:              []string{},
-			remote:           featuresRecord{},
-			expectedFeatures: defaultFeatures,
-			expectedVersion:  DatagramV2,
+			name:            "default",
+			cli:             []string{},
+			remote:          featuresRecord{},
+			expectedVersion: DatagramV2,
 		},
 		{
 			name:             "user_specified_v2",
 			cli:              []string{FeatureDatagramV2},
 			remote:           featuresRecord{},
-			expectedFeatures: defaultFeatures,
+			expectedFeatures: []string{FeatureDatagramV2},
 			expectedVersion:  DatagramV2,
 		},
 		{
 			name:             "user_specified_v3",
-			cli:              []string{FeatureDatagramV3_1},
+			cli:              []string{FeatureDatagramV3_2},
 			remote:           featuresRecord{},
-			expectedFeatures: dedupAndRemoveFeatures(append(defaultFeatures, FeatureDatagramV3_1)),
-			expectedVersion:  FeatureDatagramV3_1,
+			expectedFeatures: []string{FeatureDatagramV3_2},
+			expectedVersion:  FeatureDatagramV3_2,
 		},
 	}
 
@@ -132,33 +130,32 @@ func TestFeaturePrecedenceEvaluationDatagramVersion(t *testing.T) {
 
 func TestDeprecatedFeaturesRemoved(t *testing.T) {
 	logger := zerolog.Nop()
-	tests := []struct {
-		name             string
-		cli              []string
-		remote           featuresRecord
-		expectedFeatures []string
-	}{
-		{
-			name:             "no_removals",
-			cli:              []string{},
-			remote:           featuresRecord{},
-			expectedFeatures: defaultFeatures,
-		},
-		{
-			name:             "support_datagram_v3",
-			cli:              []string{DeprecatedFeatureDatagramV3},
-			remote:           featuresRecord{},
-			expectedFeatures: defaultFeatures,
-		},
-	}
+	resolver := &staticResolver{record: featuresRecord{}}
+	selector, err := newFeatureSelector(t.Context(), t.Name(), &logger, resolver, deprecatedFeatures, false, time.Second)
+	require.NoError(t, err)
+	snapshot := selector.Snapshot()
+	require.Empty(t, snapshot.FeaturesList)
+}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			resolver := &staticResolver{record: test.remote}
-			selector, err := newFeatureSelector(t.Context(), test.name, &logger, resolver, test.cli, false, time.Second)
+func TestTunnelBootstrapOptIn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		cli         []string
+		wantEnabled bool
+	}{
+		{name: "default off"},
+		{name: "opted in", cli: []string{"support_tunnel_bootstrap"}, wantEnabled: true},
+		{name: "old name does not opt in", cli: []string{"support_regionalization"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := zerolog.Nop()
+			resolver := &staticResolver{record: featuresRecord{}}
+			selector, err := newFeatureSelector(t.Context(), t.Name(), &logger, resolver, tc.cli, false, time.Hour)
 			require.NoError(t, err)
-			snapshot := selector.Snapshot()
-			require.ElementsMatch(t, test.expectedFeatures, snapshot.FeaturesList)
+			require.Equal(t, tc.wantEnabled, selector.Snapshot().SupportsTunnelBootstrap())
 		})
 	}
 }
